@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Straight Line Country Crossing Checker</title>
+
+    <!-- TailwindCSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- React & ReactDOM (UMD Build) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+    <!-- Babel to compile JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+
+        #map {
+            height: 500px;
+            width: 100%;
+            border-radius: 0.5rem;
+            border: 1px solid #e5e7eb;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+    </style>
+</head>
+
+<body class="bg-gray-50 text-gray-900 h-screen flex flex-col">
+
+    <div id="root" class="flex-grow flex flex-col items-center justify-center p-4"></div>
+
+    <!-- Main React App Script -->
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const App = () => {
+            const [country, setCountry] = useState('Monaco');
+            const [distance, setDistance] = useState(50);
+            const [includeOcean, setIncludeOcean] = useState(true);
+            const [loading, setLoading] = useState(false);
+            const [result, setResult] = useState(null);
+            const [error, setError] = useState(null);
+            const mapRef = useRef(null);
+            const mapInstanceRef = useRef(null);
+            const layersRef = useRef([]);
+
+            const smallCountries = [
+                "Monaco", "Vatican City", "San Marino", "Liechtenstein",
+                "Malta", "Andorra", "Luxembourg", "Singapore"
+            ];
+
+            // Initialize map once
+            useEffect(() => {
+                if (!mapInstanceRef.current && mapRef.current) {
+                    mapInstanceRef.current = L.map(mapRef.current).setView([43.7384, 7.4246], 13); // Default Monaco
+                    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+                        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+                        subdomains: 'abcd',
+                        maxZoom: 19
+                    }).addTo(mapInstanceRef.current);
+                }
+            }, []);
+
+            const clearMap = () => {
+                if (mapInstanceRef.current) {
+                    layersRef.current.forEach(layer => mapInstanceRef.current.removeLayer(layer));
+                    layersRef.current = [];
+                }
+            };
+
+            const handleCheck = async () => {
+                setLoading(true);
+                setError(null);
+                setResult(null);
+                clearMap();
+
+                try {
+                    const response = await fetch('http://localhost:8001/check-line', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            country_name: country,
+                            min_distance_meters: parseFloat(distance),
+                            include_ocean: includeOcean
+                        })
+                    });
+
+                    if (!response.ok) {
+                        const errData = await response.json();
+                        throw new Error(errData.detail || 'Server error occurred');
+                    }
+
+                    const data = await response.json();
+                    setResult(data);
+
+                    if (data.possible && data.geojson) {
+                        // Draw country bounds (light blue)
+                        const cLayer = L.geoJSON(data.geojson.country, {
+                            style: { color: '#3b82f6', weight: 2, fillOpacity: 0.1 }
+                        }).addTo(mapInstanceRef.current);
+                        layersRef.current.push(cLayer);
+
+                        // Draw buffered buildings (red transparent)
+                        if (data.geojson.buffered_buildings) {
+                            const bLayer = L.geoJSON(data.geojson.buffered_buildings, {
+                                style: { color: '#ef4444', weight: 1, fillOpacity: 0.3 }
+                            }).addTo(mapInstanceRef.current);
+                            layersRef.current.push(bLayer);
+                        }
+
+                        // Draw the winning straight line (green bold)
+                        const lLayer = L.geoJSON(data.geojson.line, {
+                            style: { color: '#10b981', weight: 4, opacity: 1 }
+                        }).addTo(mapInstanceRef.current);
+                        layersRef.current.push(lLayer);
+
+                        // Fit map to country bounds
+                        mapInstanceRef.current.fitBounds(cLayer.getBounds(), { padding: [20, 20] });
+                    } else if (data.possible === false) {
+                        // Still try to fit if it returns a reason but no geometry line
+                    }
+
+                } catch (err) {
+                    setError(err.message);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            return (
+                <div className="w-full max-w-6xl mx-auto bg-white p-6 rounded-xl shadow-lg border border-gray-100 flex flex-col md:flex-row gap-6">
+
+                    <div className="w-full md:w-1/3 flex flex-col gap-6">
+                        <div>
+                            <h1 className="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-emerald-500 mb-2">Straight Line Checker</h1>
+                            <p className="text-gray-500 text-sm">Can you draw a straight line across a country without hitting a building?</p>
+                        </div>
+
+                        <div className="space-y-4">
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Select Country (Small only)</label>
+                                <select
+                                    className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all font-medium"
+                                    value={country}
+                                    onChange={(e) => setCountry(e.target.value)}
+                                >
+                                    {smallCountries.map(c => <option key={c} value={c}>{c}</option>)}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Min Distance to Buildings (m)</label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    className="w-full p-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all font-medium"
+                                    value={distance}
+                                    onChange={(e) => setDistance(e.target.value)}
+                                />
+                            </div>
+
+                            <label className="flex items-center gap-2 cursor-pointer mt-1">
+                                <input
+                                    type="checkbox"
+                                    checked={includeOcean}
+                                    onChange={(e) => setIncludeOcean(e.target.checked)}
+                                    className="w-5 h-5 text-blue-600 rounded border-gray-300 focus:ring-blue-500 cursor-pointer"
+                                />
+                                <span className="text-sm font-medium text-gray-700">Include ocean / territorial waters</span>
+                            </label>
+
+                            <button
+                                onClick={handleCheck}
+                                disabled={loading}
+                                className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white font-bold rounded-lg shadow-md transition-all hover:shadow-lg disabled:opacity-50 flex justify-center items-center"
+                            >
+                                {loading ? (
+                                    <svg className="animate-spin h-5 w-5 mr-3 text-white" viewBox="0 0 24 24">
+                                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"></circle>
+                                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                    </svg>
+                                ) : 'Run Calculation'}
+                            </button>
+                        </div>
+
+                        {error && (
+                            <div className="p-4 bg-red-50 border-l-4 border-red-500 rounded-r-lg">
+                                <p className="text-red-700 font-medium text-sm">Error</p>
+                                <p className="text-red-600 text-xs mt-1">{error}</p>
+                            </div>
+                        )}
+
+                        {result && (
+                            <div className={`p-5 rounded-lg border-2 shadow-sm ${result.possible ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'}`}>
+                                <h3 className={`text-xl font-bold mb-2 ${result.possible ? 'text-emerald-700' : 'text-red-700'}`}>
+                                    {result.possible ? 'Possible! 🎉' : 'Not Possible ❌'}
+                                </h3>
+                                {result.possible ? (
+                                    <p className="text-emerald-800 font-medium font-mono bg-emerald-100 p-2 rounded inline-block">Longest Valid Line: {result.max_length_km} km</p>
+                                ) : (
+                                    <p className="text-red-600 text-sm mt-1">{result.message}</p>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="w-full md:w-2/3 h-full min-h-[500px] z-0">
+                        <div id="map" ref={mapRef}></div>
+                    </div>
+
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+
+</html>

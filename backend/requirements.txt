@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+shapely
+geopandas
+osmnx
+requests
+pydantic
