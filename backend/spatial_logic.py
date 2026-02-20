@@ -71,41 +71,115 @@ def filter_to_land(polygon, buildings):
         return polygon
 
 def generate_candidate_lines(polygon, num_points=100) -> list[LineString]:
-    """Generates a set of candidate straight lines across a polygon."""
-    # This is a simplified approach:
-    # 1. Get points along the exterior boundary
-    # 2. Connect pairs of points to form lines
-    logger.info(f"Generating candidate lines with {num_points} boundary points")
+    """Generates a set of candidate straight lines across a polygon (Brute Force)."""
+    logger.info(f"Generating brute-force candidate lines with {num_points} boundary points")
     
     if isinstance(polygon, MultiPolygon):
-        # Simplification: use the largest polygon if it's a multipolygon
         polygons = list(polygon.geoms)
         polygon = max(polygons, key=lambda p: p.area)
         
     exterior = polygon.exterior
-    length = exterior.length
     
-    # Generate points evenly spaced along boundary
     points = []
     for i in range(num_points):
         points.append(exterior.interpolate(i / num_points, normalized=True))
         
     lines = []
-    # Create lines between all pairs of points (O(N^2) so keep num_points reasonable)
     for i in range(len(points)):
         for j in range(i + 1, len(points)):
             line = LineString([points[i], points[j]])
-            # A valid candidate must be completely within the country
-            # Using 'within' or 'covered_by'
-            # Note: Because countries are complex shapes (concave), a straight line
-            # between two border points might exit and re-enter the country.
             if line.covered_by(polygon):
                  lines.append(line)
                  
     logger.info(f"Generated {len(lines)} valid candidate lines entirely inside country.")
     return lines
 
-def check_country_line(country_name: str, min_distance_meters: float, include_ocean: bool = True) -> dict:
+def generate_monte_carlo_lines(polygon, num_lines=1500) -> list[LineString]:
+    """Generates completely random candidate lines (Monte Carlo)."""
+    logger.info(f"Generating {num_lines} randomized candidate lines...")
+    import random
+    if isinstance(polygon, MultiPolygon):
+        polygons = list(polygon.geoms)
+        polygon = max(polygons, key=lambda p: p.area)
+        
+    exterior = polygon.exterior
+    lines = []
+    # Try multiple times to get the requested number of valid interior lines
+    for _ in range(num_lines * 5):
+        p1 = exterior.interpolate(random.random(), normalized=True)
+        p2 = exterior.interpolate(random.random(), normalized=True)
+        line = LineString([p1, p2])
+        if line.covered_by(polygon):
+             lines.append(line)
+             if len(lines) >= num_lines:
+                 break
+                 
+    logger.info(f"Generated {len(lines)} valid random lines.")
+    return lines
+
+def check_line_intersections(line: LineString, tree, buffered_buildings) -> int:
+    """Helper to count intersections for a line."""
+    if tree is None: return 0
+    indices = tree.query(line)
+    count = 0
+    for idx in indices:
+        if buffered_buildings.values[idx].intersects(line):
+            count += 1
+    return count
+
+def run_iterative_search(polygon, tree, buffered_buildings):
+    logger.info("Starting iterative search: Phase 1 (coarse)")
+    import random
+    if isinstance(polygon, MultiPolygon):
+        polygons = list(polygon.geoms)
+        polygon = max(polygons, key=lambda p: p.area)
+        
+    exterior = polygon.exterior
+    num_points_1 = 30
+    pts_info = [(i / num_points_1) for i in range(num_points_1)]
+    
+    lines_phase1 = []
+    for i in range(len(pts_info)):
+        for j in range(i + 1, len(pts_info)):
+            l = LineString([exterior.interpolate(pts_info[i], normalized=True), 
+                            exterior.interpolate(pts_info[j], normalized=True)])
+            if l.covered_by(polygon):
+                lines_phase1.append((l, pts_info[i], pts_info[j]))
+                
+    best_valid = None
+    best_valid_len = 0
+    candidate_almost = []
+    
+    for l, t1, t2 in lines_phase1:
+        hits = check_line_intersections(l, tree, buffered_buildings)
+        if hits == 0:
+            if l.length > best_valid_len:
+                best_valid_len = l.length
+                best_valid = l
+        else:
+             if hits < 15: # Almost valid!
+                candidate_almost.append((hits, l, t1, t2))
+                
+    logger.info(f"Phase 1 complete. valid found: {best_valid is not None}. Refining top 15 almost-valid candidate zones...")
+    candidate_almost.sort(key=lambda x: (x[0], -x[1].length))
+    top_candidates = candidate_almost[:15]
+    
+    # Phase 2: zoom in
+    for hits, l, t1, t2 in top_candidates:
+        # wiggle around t1 and t2 with high density
+        for _ in range(80):
+            nt1 = (t1 + random.uniform(-0.02, 0.02)) % 1.0
+            nt2 = (t2 + random.uniform(-0.02, 0.02)) % 1.0
+            nl = LineString([exterior.interpolate(nt1, normalized=True), exterior.interpolate(nt2, normalized=True)])
+            if nl.covered_by(polygon):
+                if check_line_intersections(nl, tree, buffered_buildings) == 0:
+                    if nl.length > best_valid_len:
+                        best_valid_len = nl.length
+                        best_valid = nl
+                        
+    return best_valid
+
+def check_country_line(country_name: str, min_distance_meters: float, include_ocean: bool = True, algorithm: str = "brute_force") -> dict:
     """Core logic to find a valid straight line."""
     
     # 1. Fetch Boundary
@@ -142,35 +216,41 @@ def check_country_line(country_name: str, min_distance_meters: float, include_oc
     buffered_buildings = gdf_buildings_proj.geometry.buffer(min_distance_meters)
     
     # Combine all buffered buildings into a single geometry for fast intersection checking
-    # Or use a spatial index. union_all() is good for Shapely 2.0+
-    logger.info("Combining buffered building geometries...")
+    logger.info("Building spatial index for buffered buildings...")
     if not buffered_buildings.empty:
-        combined_obstacles = shapely.union_all(buffered_buildings.values)
+        tree = shapely.STRtree(buffered_buildings.values)
     else:
-        combined_obstacles = Polygon()
+        tree = None
 
-    # 4. Generate Candidate Lines
-    candidate_lines = generate_candidate_lines(country_geom_proj, num_points=50)
-    
-    if not candidate_lines:
-        return {
-            "possible": False,
-            "message": "No valid straight lines could be drawn entirely within the country borders (due to country shape)."
-        }
-
-    # 5. Check Intersections and Find Longest
-    logger.info("Checking lines against building buffers...")
+    # 4. Generate & Check Lines based on algorithm
     longest_valid_line = None
     max_length = 0
     
-    # Optional: spatial index could be used here if keeping buildings separate.
-    # Since we unioned them, we just check intersection.
-    for line in candidate_lines:
-        if not combined_obstacles.intersects(line):
-            length = line.length
-            if length > max_length:
-                max_length = length
-                longest_valid_line = line
+    if algorithm == "iterative":
+        longest_valid_line = run_iterative_search(country_geom_proj, tree, buffered_buildings)
+        if longest_valid_line:
+            max_length = longest_valid_line.length
+    else:
+        if algorithm == "monte_carlo":
+            candidate_lines = generate_monte_carlo_lines(country_geom_proj, num_lines=1500)
+        else: # Default back to brute_force
+            candidate_lines = generate_candidate_lines(country_geom_proj, num_points=60) # Increased to 60, approx 1770 lines
+            
+        logger.info(f"Checking {len(candidate_lines)} lines against building buffers using STRtree...")
+        for line in candidate_lines:
+            intersects_building = False
+            if tree is not None:
+                intersecting_indices = tree.query(line)
+                for idx in intersecting_indices:
+                    if buffered_buildings.values[idx].intersects(line):
+                        intersects_building = True
+                        break
+                        
+            if not intersects_building:
+                length = line.length
+                if length > max_length:
+                    max_length = length
+                    longest_valid_line = line
                 
     if longest_valid_line:
         # Convert back to WGS84 for frontend display
@@ -184,10 +264,13 @@ def check_country_line(country_name: str, min_distance_meters: float, include_oc
         country_geojson = json.loads(gdf_country_wgs84.to_json())
         
         # Serialize buffered buildings (approximate for visualization, might be heavy)
-        # We'll just return the bounding box or simplified version if it's too big, 
-        # but for small countries returning the raw buffers is okay.
-        buffered_gdf = gpd.GeoDataFrame(geometry=[combined_obstacles], crs=crs_proj).to_crs(epsg=4326)
-        buffers_geojson = json.loads(buffered_gdf.to_json())
+        # We skip returning raw buffers if there are too many, otherwise it crashes frontend
+        if len(buffered_buildings) > 20000:
+            logger.warning(f"Skipping buffered_buildings geojson ({len(buffered_buildings)} polygons) - too large for frontend.")
+            buffers_geojson = None
+        else:
+            buffered_gdf = gpd.GeoDataFrame(geometry=buffered_buildings.values, crs=crs_proj).to_crs(epsg=4326)
+            buffers_geojson = json.loads(buffered_gdf.to_json())
         
         # Serialize Line
         line_geojson = shapely.geometry.mapping(valid_line_wgs84)
