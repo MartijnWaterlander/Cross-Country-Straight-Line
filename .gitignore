@@ -1,0 +1,23 @@
+# Virtual Environment
+backend/venv/
+venv/
+env/
+.env
+
+# Python compilation files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# OSMnx Cache (Essential to ignore, can get very large)
+cache/
+backend/cache/
+
+# IDE files
+.vscode/
+.idea/
+
+# OS generated files
+.DS_Store
+Thumbs.db

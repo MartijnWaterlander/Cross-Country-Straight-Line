@@ -4,7 +4,7 @@ Welcome to the **Straight Line Country Crossing Checker**! This interactive web 
 
 *Can you draw a perfectly straight line from one side of a country to the other without hitting a single building?*
 
-![App Functionality Demo](file:///C:/Users/marti/.gemini/antigravity/brain/13451a83-60f0-4b31-b623-0f80f53c7117/monaco_demo_1771689004126.webp)
+![App Functionality Demo](./assets/monaco_demo.webp)
 
 ## 🌟 Core Functionality Overview
 
